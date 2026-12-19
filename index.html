@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Order Idempotency &amp; Partial-Fill Reconciler | Unofficial Concept for Groww</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    :root {
+      --bg: #f8fafc; --surface: #ffffff; --subtle: #f1f5f9;
+      --border: #e2e8f0; --border-strong: #cbd5e1;
+      --text: #0f172a; --muted: #475569; --soft: #64748b;
+      --accent: #00b386; --accent-soft: rgba(0, 179, 134, 0.1);
+      --ok: #059669; --ok-soft: rgba(5, 150, 105, 0.1);
+      --warn: #b45309; --warn-soft: rgba(180, 83, 9, 0.12);
+      --bad: #dc2626; --bad-soft: rgba(220, 38, 38, 0.1);
+    }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 22px 18px 44px; }
+    .note-hero {
+      background: #0f172a; color: #f8fafc; border-left: 4px solid #34d399;
+      border-radius: 10px; padding: 16px 20px; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+    }
+    .note-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .note-eyebrow { font-size: 11.5px; font-weight: 700; color: #6ee7b7; text-transform: uppercase; letter-spacing: 0.05em; }
+    .note-tag { font-size: 12px; color: #cbd5e1; background: rgba(255,255,255,0.08); padding: 2px 10px; border-radius: 999px; }
+    .note-body { margin: 0; font-size: 14px; color: #f1f5f9; line-height: 1.55; }
+    .controls-bar { margin-top: 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    .title-block h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    .title-block p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+    .seg-group { display: inline-flex; background: var(--subtle); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .seg-btn { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; padding: 6px 11px; border-radius: 6px; cursor: pointer; }
+    .seg-btn.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+    .summary-strip { margin-top: 16px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .metric-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 13px 15px; }
+    .metric-label { font-size: 12px; color: var(--soft); margin-bottom: 4px; }
+    .metric-val { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+    .pill-ok { background: var(--ok-soft); color: var(--ok); }
+    .pill-warn { background: var(--warn-soft); color: var(--warn); }
+    .pill-bad { background: var(--bad-soft); color: var(--bad); }
+    .pill-info { background: var(--accent-soft); color: #047857; }
+    .grid-main { margin-top: 16px; display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; align-items: start; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .card-head {
+      padding: 11px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--subtle); font-weight: 600; font-size: 13px;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; font-size: 11.5px; color: var(--soft); font-weight: 600; padding: 9px 12px; border-bottom: 1px solid var(--border); background: #fafbfc; }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr.ord-row { cursor: pointer; }
+    tr.ord-row:hover { background: #f8fafc; }
+    tr.ord-row.selected { background: var(--accent-soft); }
+    .detail-body { padding: 16px; }
+    .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kv-box { background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }
+    .kv-k { font-size: 11px; color: var(--soft); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kv-v { font-size: 12.5px; font-weight: 600; margin-top: 2px; }
+    .ev-list { display: flex; flex-direction: column; gap: 8px; }
+    .ev { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+    .ev-ok { background: #f0fdf4; border-color: #bbf7d0; }
+    .ev-warn { background: #fffbeb; border-color: #fde68a; }
+    .ev-bad { background: #fef2f2; border-color: #fecaca; }
+    .ev-drop { background: #f8fafc; opacity: 0.85; }
+    .footer { margin-top: 18px; font-size: 12px; color: var(--soft); text-align: center; }
+    @media (max-width: 860px) {
+      .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-main { grid-template-columns: 1fr; }
+      .kv-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <section class="note-hero" aria-label="Prototype note">
+      <div class="note-top">
+        <span class="note-eyebrow">Prototype Note</span>
+        <span class="note-tag">Unofficial Concept for Groww by Khushboo Malik</span>
+      </div>
+      <p class="note-body">
+        I was thinking about Groww's NSE and BSE order placement systems during market open spikes and realized that guarding ambiguous exchange timeouts with idempotent order keys and partial fill tie outs would stop duplicate buys cleanly. I built a small prototype on sample data to explore that flow. Feedback is always welcome!
+      </p>
+    </section>
+
+    <div class="controls-bar">
+      <div class="title-block">
+        <h1>Order Idempotency &amp; Partial-Fill Reconciler</h1>
+        <p>09:15 AM IST spike simulator: client order keys, exchange drop checks, and margin tie-out</p>
+      </div>
+      <div class="seg-group" role="tablist" aria-label="OMS mode">
+        <button class="seg-btn active" data-mode="guarded">Idempotent OMS</button>
+        <button class="seg-btn" data-mode="naive">Naive Retry</button>
+      </div>
+    </div>
+
+    <section class="summary-strip" id="summaryStrip"></section>
+
+    <div class="grid-main">
+      <div class="card">
+        <div class="card-head">
+          <span>Market Open Order Batch (09:15:01 IST)</span>
+          <span class="mono" style="font-size:11.5px;color:var(--soft);">exch_key_••••(masked)</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Symbol</th>
+                <th>Qty Requested</th>
+                <th>Final State</th>
+              </tr>
+            </thead>
+            <tbody id="ordBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span id="detailTitle">Exchange Drop Trace</span>
+          <span id="detailPill" class="pill pill-info">Inspect</span>
+        </div>
+        <div class="detail-body" id="detailBody"></div>
+      </div>
+    </div>
+
+    <p class="footer">Mock NSE/BSE orders and masked exchange tokens only. Unofficial concept by Khushboo Malik for Groww.</p>
+  </div>
+
+  <script>
+    const ORDERS = [
+      {
+        id: "GRW-901",
+        key: "cli_88:intent_901",
+        symbol: "HDFCBANK (NSE)",
+        qty: 10,
+        price: 1720,
+        guardedQty: 10,
+        naiveQty: 20,
+        guardedState: "FILLED 10/10",
+        naiveState: "OVER-BOUGHT 20!",
+        cls: "pill-ok",
+        events: [
+          { ts: "09:15:01.10", type: "PLACE_BUY_10", guarded: "ACK timed out -> HELD", naive: "ACK timed out -> RETRIED!", st: "warn" },
+          { ts: "09:15:01.62", type: "DROP_QUERY_KEY", guarded: "Found live exch #EX77", naive: "Placed 2nd BUY of 10", st: "drop" },
+          { ts: "09:15:02.04", type: "EXCH_FILL_10", guarded: "Matched 10 shares (exact)", naive: "Filled 20 shares (margin hit)", st: "ok" }
+        ]
+      },
+      {
+        id: "GRW-904",
+        key: "cli_42:intent_904",
+        symbol: "INFY (NSE)",
+        qty: 15,
+        price: 1850,
+        guardedQty: 15,
+        naiveQty: 9,
+        guardedState: "PARTIAL 9 -> FILLED 15",
+        naiveState: "STUCK AT 9 (regressed)",
+        cls: "pill-ok",
+        events: [
+          { ts: "09:15:03.20", type: "FILL_CUM_15", guarded: "cum_qty=15 (COMPLETE)", naive: "cum_qty=15", st: "ok" },
+          { ts: "09:15:03.41", type: "FILL_CUM_9 (late packet)", guarded: "IGNORED (9 < 15)", naive: "OVERWROTE UI -> PARTIAL 9!", st: "drop" }
+        ]
+      },
+      {
+        id: "GRW-909",
+        key: "cli_19:intent_909",
+        symbol: "TCS (BSE)",
+        qty: 5,
+        price: 4100,
+        guardedQty: 5,
+        naiveQty: 5,
+        guardedState: "MARGIN LOCKED 1x",
+        naiveState: "MARGIN LOCKED 2x",
+        cls: "pill-warn",
+        events: [
+          { ts: "09:15:04.05", type: "MARGIN_BLOCK", guarded: "₹20,500 reserved once", naive: "₹41,000 double-locked", st: "warn" },
+          { ts: "09:15:04.22", type: "USER_DOUBLE_TAP", guarded: "Same client_order_id -> NOOP", naive: "Blocked extra cash", st: "drop" }
+        ]
+      }
+    ];
+
+    let mode = "guarded";
+    let selectedId = ORDERS[0].id;
+
+    function render() {
+      const guarded = mode === "guarded";
+      document.getElementById("summaryStrip").innerHTML = `
+        <div class="metric-card">
+          <div class="metric-label">Duplicate Orders Blocked</div>
+          <div class="metric-val">${guarded ? "2" : "0"} <span class="pill ${guarded ? "pill-ok" : "pill-bad"}">${guarded ? "Key enforced" : "Exposed"}</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Margin Reconciliation</div>
+          <div class="metric-val">${guarded ? "₹0 drift" : "₹37,700 drift"} <span class="pill ${guarded ? "pill-ok" : "pill-bad"}">${guarded ? "Exact" : "Over-blocked"}</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Out-of-Order Fill Guard</div>
+          <div class="metric-val">${guarded ? "Monotonic" : "Regressed"} <span class="pill pill-info">cum_qty</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Timeout Safety</div>
+          <div class="metric-val">${guarded ? "Query first" : "Blind retry"}</div>
+        </div>
+      `;
+
+      document.getElementById("ordBody").innerHTML = ORDERS.map(o => `
+        <tr class="ord-row ${o.id === selectedId ? "selected" : ""}" data-id="${o.id}">
+          <td><strong>${o.id}</strong><div class="mono" style="font-size:11px;color:var(--soft);">${o.key}</div></td>
+          <td>${o.symbol}</td>
+          <td class="mono">${o.qty} @ ₹${o.price}</td>
+          <td><span class="pill ${guarded ? o.cls : "pill-bad"}">${guarded ? o.guardedState : o.naiveState}</span></td>
+        </tr>
+      `).join("");
+
+      const active = ORDERS.find(x => x.id === selectedId);
+      document.getElementById("detailTitle").textContent = `${active.id} · ${active.symbol}`;
+      document.getElementById("detailPill").textContent = guarded ? active.guardedState : active.naiveState;
+      document.getElementById("detailPill").className = `pill ${guarded ? active.cls : "pill-bad"}`;
+
+      document.getElementById("detailBody").innerHTML = `
+        <div class="kv-grid">
+          <div class="kv-box"><div class="kv-k">Idempotency Key</div><div class="kv-v mono">${active.key}</div></div>
+          <div class="kv-box"><div class="kv-k">Booked Shares</div><div class="kv-v">${guarded ? active.guardedQty : active.naiveQty} (Req: ${active.qty})</div></div>
+        </div>
+        <div class="ev-list">
+          ${active.events.map(ev => `
+            <div class="ev ${guarded ? (ev.st === "ok" ? "ev-ok" : ev.st === "warn" ? "ev-warn" : "ev-drop") : (ev.naive.includes("2nd") || ev.naive.includes("OVERWROTE") || ev.naive.includes("double") ? "ev-bad" : "ev-drop")}">
+              <div>
+                <div style="font-weight:600;">${ev.type}</div>
+                <div class="mono" style="font-size:11px;color:var(--soft);">${ev.ts}</div>
+              </div>
+              <div style="font-weight:600;text-align:right;">${guarded ? ev.guarded : ev.naive}</div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+
+      document.querySelectorAll(".ord-row").forEach(r => {
+        r.onclick = () => { selectedId = r.dataset.id; render(); };
+      });
+    }
+
+    document.querySelectorAll(".seg-btn").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        mode = btn.dataset.mode;
+        render();
+      };
+    });
+
+    render();
+  </script>
+</body>
+</html>
